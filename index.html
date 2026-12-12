@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Дело №SQL</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#1a1a1a;overflow:hidden;user-select:none;-webkit-user-select:none;}
+  canvas{display:block;margin:0 auto;user-select:none;-webkit-user-select:none;cursor:none;background:#1a1a1a;}
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+<script>
+'use strict';
+const W=1280, H=720, AMBER='#c9a227';
+const canvas=document.getElementById('game'), ctx=canvas.getContext('2d');
+let mouse={x:0,y:0};
+function fitCanvas(){const s=Math.min(window.innerWidth/W, window.innerHeight/H);canvas.style.width=(W*s)+'px';canvas.style.height=(H*s)+'px';}
+window.addEventListener('resize',fitCanvas); fitCanvas();
+function mousePos(e){const r=canvas.getBoundingClientRect();return { x:(e.clientX-r.left)*(W/r.width), y:(e.clientY-r.top)*(H/r.height) };}
+function rnd(seed){let x=Math.sin(seed)*10000;return x-Math.floor(x);}
+function roundRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function splitLines(text,maxW){const words=text.split(' ');const lines=[];let cur='';for(const w of words){const test=cur?cur+' '+w:w;if(ctx.measureText(test).width>maxW&&cur){lines.push(cur);cur=w;}else cur=test;}if(cur)lines.push(cur);return lines;}
+function wrapText(text,x,y,maxW,lh){const words=text.split(' ');let line='';let yy=y;for(const w of words){const test=line?line+' '+w:w;if(ctx.measureText(test).width>maxW&&line){ctx.fillText(line,x,yy);line=w;yy+=lh;}else line=test;}if(line)ctx.fillText(line,x,yy);}
+
+const AntiCheat={
+  active:false,
+  init(){
+    ['contextmenu','copy','cut','selectstart','dragstart'].forEach(ev=>document.addEventListener(ev,e=>e.preventDefault()));
+    window.addEventListener('blur',()=>this.trigger());
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)this.trigger();});
+    window.addEventListener('beforeunload',e=>{if(this.active){e.preventDefault();e.returnValue='';return '';}});
+  },
+  trigger(){if(!this.active)return;if(GameState.scene==='gameover'||GameState.scene==='win')return;GameState.fail('Дело провалено: ты потерял след');}
+};
+
+const GameState={
+  scene:'title', lives:3, score:0, taskIndex:0, clues:[],
+  storyQueue:[], storyAfter:null, dialogue:null, feedback:null, failMsg:'',
+  timeLeft:45, lastTime:0,
+  fail(msg){AntiCheat.active=false;this.scene='gameover';this.failMsg=msg||'Дело провалено';},
+  win(){AntiCheat.active=false;this.scene='win';}
+};
+
+const STORY={
+  intro:[
+    {speaker:'Сэм Роу',portrait:'sam',text:'Морроу, 1947. Дождь стучит по стеклу, как чужой пульс.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Из архива «Хэллоуэлл и Ко» исчезли бухгалтерские книги. Директор молчит, секретарь нервничает.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Единственный свидетель — старый сервер БД. Придётся его «допросить».'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Начнём с восстановления структуры. Без таблиц правды не найти.'}
+  ],
+  ch1end:[
+    {speaker:'Мисс Клэр Вэнс',portrait:'claire',text:'Мистер Роу… я видела, как кто-то правил записи прошлой ночью.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Неуверенность — роскошь. В архиве её не держат.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Теперь посмотрим, кто и что менял в таблицах.'}
+  ],
+  ch2end:[
+    {speaker:'Артур Хэллоуэлл',portrait:'arthur',text:'Детектив, вы копаете слишком глубоко. Некоторые записи лучше не трогать.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Записи не кусаются. Кусаются те, кто их подделывает.'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Остался последний след — тень в базе. Пора её вычислить.'}
+  ],
+  ch3end:[
+    {speaker:'Сэм Роу',portrait:'sam',text:'Вот и всё. Записи не лгут — лгут люди. И теперь я знаю кто.'},
+    {speaker:'Артур Хэллоуэлл',portrait:'arthur',text:'Вы не сможете ничего доказать…'},
+    {speaker:'Сэм Роу',portrait:'sam',text:'Смогу. У меня есть база. Дело закрыто.'}
+  ]
+};
+
+const TASKS=[
+  {chapter:0,theme:'CREATE DATABASE',prompt:'С чего начать? Создай базу данных дела.',type:'choice',options:['CREATE DATABASE morrow_archive;','SELECT * FROM morrow_archive;','DROP DATABASE morrow_archive;'],answer:0,clue:'Создана база morrow_archive.'},
+  {chapter:0,theme:'CREATE TABLE',prompt:'Создай таблицу suspects: id (INT), name (VARCHAR), hired (DATE).',type:'assemble',slots:['','',''],cards:['CREATE TABLE suspects','(id INT, name VARCHAR(64), hired DATE)',';','SELECT','DROP'],answer:['CREATE TABLE suspects','(id INT, name VARCHAR(64), hired DATE)',';'],clue:'Таблица suspects восстановлена.'},
+  {chapter:0,theme:'PRIMARY / FOREIGN KEY',prompt:'Свяжи suspects и records: первичный ключ и внешний ключ.',type:'choice',options:['suspects: id INT PRIMARY KEY; records: suspect_id INT, FOREIGN KEY REFERENCES suspects(id);','suspects: id INT; records: suspect_id INT PRIMARY KEY;','suspects: id INT UNIQUE; records: id INT REFERENCES;'],answer:0,clue:'Связь один-ко-многим установлена.'},
+  {chapter:0,theme:'INSERT INTO',prompt:'Добавь подозреваемого: Сэм Роу, 1947-01-10.',type:'assemble',slots:['','','',''],cards:['INSERT INTO suspects','(name, hired)','VALUES','(\'Сэм Роу\', \'1947-01-10\');','UPDATE','WHERE'],answer:['INSERT INTO suspects','(name, hired)','VALUES','(\'Сэм Роу\', \'1947-01-10\');'],clue:'Первая запись добавлена.'},
+  {chapter:1,theme:'UPDATE ... WHERE',prompt:'Исправь зарплату: salary = 300 у id = 7.',type:'assemble',slots:['','',''],cards:['UPDATE salaries','SET salary = 300','WHERE id = 7;','DELETE FROM salaries','ORDER BY id'],answer:['UPDATE salaries','SET salary = 300','WHERE id = 7;'],clue:'Поддельная зарплата исправлена.'},
+  {chapter:1,theme:'DELETE FROM ... WHERE',prompt:'Удали фальшивую запись из records с id = 42.',type:'choice',options:['DELETE FROM records WHERE id = 42;','DROP records WHERE id = 42;','DELETE records;'],answer:0,clue:'Фальшивая запись удалена.'},
+  {chapter:1,theme:'DROP / ALTER',prompt:'Удали old_logs и добавь status в suspects.',type:'choice',options:['DROP TABLE old_logs; ALTER TABLE suspects ADD status VARCHAR(16);','DELETE TABLE old_logs; UPDATE suspects ADD status;','ALTER TABLE old_logs DROP; DROP suspects;'],answer:0,clue:'Схема приведена в порядок.'},
+  {chapter:1,theme:'SELECT * / WHERE',prompt:'Найди подозреваемых, принятых после 1946-12-31.',type:'assemble',slots:['','',''],cards:['SELECT * FROM suspects','WHERE hired > \'1946-12-31\'','ORDER BY hired;','LIMIT 1','GROUP BY hired'],answer:['SELECT * FROM suspects','WHERE hired > \'1946-12-31\'','ORDER BY hired;'],clue:'Список подозреваемых получен.'},
+  {chapter:2,theme:'ORDER BY / LIMIT',prompt:'Покажи топ-3 самых высоких зарплат.',type:'assemble',slots:['','',''],cards:['SELECT * FROM salaries','ORDER BY amount DESC','LIMIT 3;','WHERE amount > 0','GROUP BY amount'],answer:['SELECT * FROM salaries','ORDER BY amount DESC','LIMIT 3;'],clue:'Топ зарплат получен.'},
+  {chapter:2,theme:'DISTINCT',prompt:'Выведи уникальные отделы.',type:'choice',options:['SELECT DISTINCT department FROM employees;','SELECT department FROM employees;','SELECT UNIQUE department FROM employees;'],answer:0,clue:'Список отделов без повторов.'},
+  {chapter:2,theme:'COUNT / AVG',prompt:'Посчитай количество и среднюю зарплату.',type:'assemble',slots:['','',''],cards:['SELECT COUNT(*), AVG(salary)','FROM salaries',';','SUM(salary) FROM salaries','GROUP BY id'],answer:['SELECT COUNT(*), AVG(salary)','FROM salaries',';'],clue:'Агрегаты подсчитаны.'},
+  {chapter:2,theme:'GROUP BY / HAVING',prompt:'Найди отделы, где сумма зарплат > 1000.',type:'assemble',slots:['','','',''],cards:['SELECT department, SUM(salary)','FROM salaries','GROUP BY department','HAVING SUM(salary) > 1000;','WHERE SUM(salary) > 1000','ORDER BY salary'],answer:['SELECT department, SUM(salary)','FROM salaries','GROUP BY department','HAVING SUM(salary) > 1000;'],clue:'Подозрительный отдел найден.'},
+  {chapter:2,theme:'JOIN',prompt:'Соедини suspects и records, чтобы найти предателя.',type:'choice',options:['SELECT s.name, r.action FROM suspects s JOIN records r ON s.id = r.suspect_id;','SELECT s.name, r.action FROM suspects s, records r;','SELECT name, action FROM suspects JOIN records;'],answer:0,clue:'Предатель вычислен: Артур Хэллоуэлл.'}
+];
+
+const TaskEngine={
+  get current(){return TASKS[GameState.taskIndex];},
+  checkChoice(idx){
+    const t=this.current;if(!t||GameState.feedback)return;
+    if(idx===t.answer)this.correct(t);else this.wrong(t);
+  },
+  checkAssemble(){
+    const t=this.current;if(!t||GameState.feedback)return;
+    const built=DragState.slotRects.filter(s=>s.card).map(s=>s.card.text);
+    if(built.length!==t.answer.length){this.wrong(t);return;}
+    for(let i=0;i<t.answer.length;i++)if(built[i]!==t.answer[i]){this.wrong(t);return;}
+    this.correct(t);
+  },
+  correct(t){
+    GameState.score+=100;if(t.clue)GameState.clues.push(t.clue);
+    GameState.feedback={text:'Верно. +100 репутации.',ok:true,until:performance.now()+900};
+    setTimeout(()=>{GameState.feedback=null;this.next();},900);
+  },
+  wrong(t){
+    GameState.lives--;
+    if(GameState.lives<=0){GameState.fail('Дело провалено: три ошибки — след остыл');return;}
+    GameState.feedback={text:'Ошибка. Осталось жизней: '+GameState.lives,ok:false,until:performance.now()+1400};
+    setTimeout(()=>{GameState.feedback=null;},1400);
+  },
+  next(){
+    GameState.taskIndex++;
+    if(GameState.taskIndex>=TASKS.length){GameState.win();return;}
+    const prev=TASKS[GameState.taskIndex-1],cur=TASKS[GameState.taskIndex];
+    if(cur.chapter!==prev.chapter){
+      const key=cur.chapter===1?'ch1end':'ch2end';
+      NarrativeEngine.play(STORY[key],()=>{GameState.scene='game';DragState.reset();DragState.setup(TaskEngine.current);GameState.timeLeft=45;});
+      return;
+    }
+    GameState.scene='game';DragState.reset();DragState.setup(TaskEngine.current);GameState.timeLeft=45;
+  }
+};
+
+const NarrativeEngine={
+  play(queue,after){GameState.storyQueue=queue.slice();GameState.storyAfter=after||null;GameState.scene='story';this.advance();},
+  advance(){
+    if(GameState.storyQueue.length===0){
+      const cb=GameState.storyAfter;GameState.storyAfter=null;GameState.dialogue=null;
+      if(cb)cb();else GameState.scene='game';return;
+    }
+    GameState.dialogue=GameState.storyQueue.shift();
+  },
+  isLast(){return GameState.storyQueue.length===0;}
+};
+
+const DragState={
+  cards:[],drag:null,slotRects:[],
+  reset(){this.cards=[];this.drag=null;this.slotRects=[];},
+  setup(task){
+    if(!task||!task.cards)return;this.reset();
+    const n=task.cards.length,gap=14,startX=90,cardW=Math.min(200,(W-180-gap*(n-1))/n),cardH=64,y=H-170;
+    task.cards.forEach((txt,i)=>{
+      this.cards.push({id:i,text:txt,x:startX+i*(cardW+gap),y:y,w:cardW,h:cardH,placed:false,origX:startX+i*(cardW+gap),origY:y,anim:0});
+    });
+    const sn=task.slots.length,sW=Math.min(260,(W-180-gap*(sn-1))/sn),sH=64,sy=320;
+    for(let i=0;i<sn;i++)this.slotRects.push({x:startX+i*(sW+gap),y:sy,w:sW,h:sH,index:i,card:null});
+  }
+};
+
+const Renderer={
+  t:0,
+  draw(){
+    this.t+=0.016;
+    ctx.clearRect(0,0,W,H);
+    this.drawBackground();
+    switch(GameState.scene){
+      case 'title': this.drawTitle(); break;
+      case 'story': this.drawStory(); break;
+      case 'game': this.drawGame(); break;
+      case 'gameover': this.drawEnd(false); break;
+      case 'win': this.drawEnd(true); break;
+    }
+    this.drawVignette();
+    this.drawGrain();
+    this.drawCursor();
+  },
+
+  drawBackground(){
+    const chapter = TaskEngine.current ? TaskEngine.current.chapter : 0;
+    const g=ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#2a2a2a');g.addColorStop(0.5,'#1f1f1f');g.addColorStop(1,'#151515');
+    ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+
+    if (chapter === 0) {
+      ctx.save();ctx.globalAlpha=0.08;
+      for(let i=0;i<28;i++){ctx.fillStyle=AMBER;ctx.fillRect(0,i*26+(this.t*10)%26,W,3);}
+      ctx.restore();
+      const lg=ctx.createRadialGradient(W/2,0,20,W/2,0,600);
+      lg.addColorStop(0,'rgba(201,162,39,0.25)');lg.addColorStop(1,'rgba(201,162,39,0)');
+      ctx.fillStyle=lg;ctx.fillRect(0,0,W,H);
+    } else if (chapter === 1) {
+      ctx.save();
+      ctx.fillStyle='#1e1e1e';
+      for(let i=0;i<5;i++){
+        const x = 100 + i*250;
+        ctx.fillRect(x, 150, 180, 400);
+        for(let j=0;j<8;j++){
+          ctx.fillStyle = j%2===0 ? '#2a2a2a' : '#333';
+          ctx.fillRect(x+10, 170 + j*45, 160, 35);
+        }
+      }
+      ctx.restore();
+      const lg=ctx.createRadialGradient(W/2,0,10,W/2,0,700);
+      lg.addColorStop(0,'rgba(220,220,220,0.20)');lg.addColorStop(1,'rgba(220,220,220,0)');
+      ctx.fillStyle=lg;ctx.fillRect(0,0,W,H);
+    } else {
+      ctx.save();
+      ctx.strokeStyle='rgba(0, 180, 255, 0.6)';
+      ctx.lineWidth=4;
+      ctx.strokeRect(W/2 - 200, 80, 400, 80);
+      ctx.font='bold 40px Georgia';
+      ctx.fillStyle='rgba(0, 180, 255, 0.8)';
+      ctx.textAlign='center';
+      ctx.fillText('СИНИЙ ТУМАН', W/2, 135);
+      ctx.globalAlpha=0.08;ctx.fillStyle='#eee';
+      for(let i=0;i<15;i++){
+        let sx=rnd(i*4.1)*W, sy=H-((this.t*20+rnd(i*2.3)*300)%400), sr=60+rnd(i*5.5)*40;
+        ctx.beginPath();ctx.arc(sx,sy,sr,0,Math.PI*2);ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.save();ctx.strokeStyle='rgba(220,220,220,0.15)';ctx.lineWidth=1;
+    for(let i=0;i<60;i++){
+      const x=rnd(i*3.1)*W, y=(rnd(i*7.7)*H+this.t*400)%H;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-4,y+18);ctx.stroke();
+    }
+    ctx.restore();
+  },
+
+  drawTitle(){
+    ctx.save();ctx.textAlign='center';ctx.font='bold 76px Georgia';ctx.fillStyle='#e8e8e8';
+    ctx.fillText('ДЕЛО №SQL',W/2,250);
+    ctx.font='italic 24px Georgia';ctx.fillStyle=AMBER;ctx.fillText('нуарный детектив',W/2,300);
+    ctx.font='18px Georgia';ctx.fillStyle='#9a9a9a';
+    ctx.fillText('Город Морроу, 1947. Дождь. Ты — Сэм Роу.',W/2,350);
+    ctx.fillText('База данных знает правду. Заставь её говорить.',W/2,380);
+    this.drawButton(W/2-160,460,320,64,'Начать дело',()=>{
+      GameState.lives=3;GameState.score=0;GameState.taskIndex=0;GameState.clues=[];
+      AntiCheat.active=true;
+      NarrativeEngine.play(STORY.intro,()=>{
+        GameState.scene='game';DragState.setup(TaskEngine.current);GameState.timeLeft=45;GameState.lastTime=performance.now();
+      });
+    });
+    ctx.restore();
+  },
+
+  drawStory(){
+    const d=GameState.dialogue;
+    ctx.save();
+    this.drawPortrait(d?d.portrait:null,180,360,220);
+    ctx.fillStyle='rgba(10,10,10,0.85)';ctx.fillRect(0,H-220,W,220);
+    ctx.strokeStyle=AMBER;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,H-220);ctx.lineTo(W,H-220);ctx.stroke();
+    ctx.font='bold 22px Georgia';ctx.fillStyle=AMBER;ctx.textAlign='left';
+    if(d){
+      ctx.fillText(d.speaker,60,H-170);
+      ctx.font='20px Georgia';ctx.fillStyle='#dcdcdc';
+      wrapText(d.text,60,H-130,W-120,28);
+    }
+    ctx.font='16px Georgia';ctx.fillStyle='#777';ctx.textAlign='right';
+    ctx.fillText('[ клик — продолжить ]',W-60,H-30);
+    ctx.restore();
+  },
+
+  drawGame(){
+    const t=TaskEngine.current;if(!t)return;
+    this.drawHUD();
+    const chapters=['Глава 1. Пропавший архив','Глава 2. Поддельные записи','Глава 3. Тень в базе'];
+    ctx.save();
+    ctx.font='bold 18px Georgia';ctx.fillStyle=AMBER;ctx.textAlign='left';ctx.fillText(chapters[t.chapter],60,60);
+    ctx.fillStyle='#888';ctx.font='14px Georgia';ctx.fillText('Тема: '+t.theme,60,84);
+    ctx.textAlign='right';ctx.fillText('Задача '+(GameState.taskIndex+1)+' / '+TASKS.length,W-60,60);
+    ctx.font='22px Georgia';ctx.fillStyle='#e8e8e8';ctx.textAlign='left';
+    wrapText(t.prompt,60,150,W-120,30);
+    ctx.restore();
+    
+    if(t.type==='choice')this.drawChoice(t);else this.drawAssemble(t);
+    
+    if(GameState.feedback){
+      const f=GameState.feedback;
+      if(performance.now()<f.until){
+        ctx.save();ctx.textAlign='center';ctx.font='bold 26px Georgia';
+        ctx.fillStyle=f.ok?AMBER:'#b03a3a';ctx.fillText(f.text,W/2,H-220);
+        ctx.restore();
+      }else GameState.feedback=null;
+    }
+  },
+
+  drawHUD(){
+    ctx.save();ctx.font='16px Georgia';ctx.textAlign='left';ctx.fillStyle='#aaa';
+    ctx.fillText('Жизни:',60,H-60);
+    for(let i=0;i<3;i++){
+      ctx.beginPath();ctx.arc(150+i*30,H-66,10,0,Math.PI*2);
+      ctx.fillStyle=i<GameState.lives?AMBER:'#333';ctx.fill();
+    }
+    ctx.textAlign='right';ctx.fillStyle='#aaa';
+    ctx.fillText('Репутация: '+GameState.score,W-60,H-60);
+    
+    if(GameState.scene==='game' && !GameState.feedback){
+      const timeStr = Math.max(0, Math.ceil(GameState.timeLeft));
+      ctx.fillStyle=GameState.timeLeft<10?'#b03a3a':AMBER;
+      ctx.font='bold 20px "Courier New"';
+      ctx.textAlign='center';
+      ctx.fillText('ВРЕМЯ: 00:'+(timeStr<10?'0'+timeStr:timeStr), W/2, H-60);
+    }
+    ctx.restore();
+  },
+
+  drawChoice(t){
+    const bw=W-240,bh=64,gap=16,y0=240;
+    t.options.forEach((opt,i)=>{
+      const y=y0+i*(bh+gap);
+      this.drawButtonSQL(120,y,bw,bh,opt,i,()=>TaskEngine.checkChoice(i));
+    });
+  },
+
+  drawButtonSQL(x,y,w,h,text,idx,onClick){
+    const hover=InputHandler.inRect(mouse,{x,y,w,h});
+    ctx.save();ctx.fillStyle='rgba(0,0,0,0.5)';roundRect(x+4,y+4,w,h,8);ctx.fill();
+    const g=ctx.createLinearGradient(x,y,x,y+h);
+    g.addColorStop(0,hover?'#2a2620':'#1e1c18');g.addColorStop(1,hover?'#1e1b16':'#14120f');
+    ctx.fillStyle=g;roundRect(x,y,w,h,8);ctx.fill();
+    ctx.strokeStyle=hover?AMBER:'#3a3428';ctx.lineWidth=hover?2:1;
+    roundRect(x,y,w,h,8);ctx.stroke();
+    ctx.font='16px "Courier New"';ctx.fillStyle=AMBER;ctx.textAlign='left';ctx.textBaseline='middle';
+    const lines=splitLines(text,w-40);
+    lines.forEach((ln,li)=>ctx.fillText(ln,x+20,y+h/2+(li-(lines.length-1)/2)*20));
+    ctx.restore();if(hover)canvas._hoverAction=onClick;
+  },
+
+  drawAssemble(t){
+    const ds=DragState;
+    ds.slotRects.forEach((s,i)=>{
+      const hover=InputHandler.inRect(mouse,s);
+      ctx.save();ctx.setLineDash([8,6]);ctx.strokeStyle=hover?AMBER:'#555';ctx.lineWidth=2;
+      ctx.fillStyle='rgba(201,162,39,0.05)';
+      roundRect(s.x,s.y,s.w,s.h,8);ctx.fill();ctx.stroke();ctx.setLineDash([]);
+      if(s.card){
+        ctx.font='15px "Courier New"';ctx.fillStyle=AMBER;ctx.textAlign='center';ctx.textBaseline='middle';
+        const lines=splitLines(s.card.text,s.w-20);
+        lines.forEach((ln,li)=>ctx.fillText(ln,s.x+s.w/2,s.y+s.h/2+(li-(lines.length-1)/2)*18));
+      }else{
+        ctx.font='14px Georgia';ctx.fillStyle='#555';ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.fillText('слот '+(i+1),s.x+s.w/2,s.y+s.h/2);
+      }
+      ctx.restore();
+    });
+
+    ds.cards.forEach(c=>{
+      if(c.placed)return;
+      if(ds.drag&&ds.drag.id===c.id)return;
+      c.anim = Math.min(1, (c.anim||0)+0.08);
+      const ease = 1 - Math.pow(1-c.anim, 3);
+      const cx = c.origX, cy = c.origY + (1-ease)*-50;
+      this.drawCard(c,cx,cy,c.w,c.h);
+    });
+
+    if(ds.drag){
+      const c=ds.cards.find(c=>c.id===ds.drag.id);
+      if(c)this.drawCard(c,mouse.x-ds.drag.offsetX,mouse.y-ds.drag.offsetY,c.w,c.h,true);
+    }
+
+    if(ds.slotRects.some(s=>s.card)){
+      this.drawButton(W/2-130,H-280,260,52,'Проверить запрос',()=>TaskEngine.checkAssemble());
+    }
+  },
+
+  drawCard(c,x,y,w,h,dragging){
+    ctx.save();ctx.fillStyle='rgba(0,0,0,0.5)';roundRect(x+4,y+4,w,h,8);ctx.fill();
+    const g=ctx.createLinearGradient(x,y,x,y+h);
+    g.addColorStop(0,dragging?'#3a3226':'#2e2b26');g.addColorStop(1,dragging?'#2a241a':'#1e1c18');
+    ctx.fillStyle=g;roundRect(x,y,w,h,8);ctx.fill();
+    ctx.strokeStyle=dragging?AMBER:'#4a4232';ctx.lineWidth=2;
+    roundRect(x,y,w,h,8);ctx.stroke();
+    ctx.font='15px "Courier New"';ctx.fillStyle=AMBER;ctx.textAlign='center';ctx.textBaseline='middle';
+    const lines=splitLines(c.text,w-20);
+    lines.forEach((ln,li)=>ctx.fillText(ln,x+w/2,y+h/2+(li-(lines.length-1)/2)*18));
+    ctx.restore();
+  },
+
+  drawButton(x,y,w,h,label,onClick){
+    const hover=InputHandler.inRect(mouse,{x,y,w,h});
+    ctx.save();ctx.fillStyle=hover?'#2a2418':'#1a1710';roundRect(x,y,w,h,8);ctx.fill();
+    ctx.strokeStyle=hover?AMBER:'#5a5038';ctx.lineWidth=2;roundRect(x,y,w,h,8);ctx.stroke();
+    ctx.font='bold 20px Georgia';ctx.fillStyle=hover?AMBER:'#c8c8c8';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(label,x+w/2,y+h/2);
+    ctx.restore();if(hover)canvas._hoverAction=onClick;
+  },
+
+  drawPortrait(key,x,y,size){
+    ctx.save();
+    const active = GameState.dialogue && GameState.dialogue.portrait === key;
+    ctx.strokeStyle = active ? AMBER : '#4a4232';
+    ctx.lineWidth = active ? 4 : 3;
+    ctx.strokeRect(x-size/2,y-size/2,size,size);
+    ctx.fillStyle = '#111';
+    
+    if (key === 'sam') {
+      ctx.beginPath(); ctx.arc(x, y-20, 30, 0, Math.PI*2); ctx.fill();
+      ctx.fillRect(x-40, y-40, 80, 10);
+      ctx.beginPath(); ctx.moveTo(x-50, y+size/2); ctx.lineTo(x-30, y-10); ctx.lineTo(x+30, y-10); ctx.lineTo(x+50, y+size/2); ctx.fill();
+      ctx.fillStyle = AMBER; ctx.fillRect(x+25, y-15, 12, 2);
+    } 
+    else if (key === 'claire') {
+      ctx.beginPath(); ctx.arc(x, y-20, 28, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x-15, y-20, 10, 0, Math.PI*2); ctx.strokeStyle='#333'; ctx.lineWidth=2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x+15, y-20, 10, 0, Math.PI*2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x-35, y+size/2); ctx.lineTo(x-25, y-5); ctx.lineTo(x+25, y-5); ctx.lineTo(x+35, y+size/2); ctx.fill();
+    }
+    else if (key === 'arthur') {
+      ctx.beginPath(); ctx.arc(x, y-25, 25, 0, Math.PI*2); ctx.fill();
+      ctx.fillRect(x-35, y-40, 70, 15);
+      ctx.beginPath(); ctx.moveTo(x-45, y+size/2); ctx.lineTo(x-25, y-10); ctx.lineTo(x+25, y-10); ctx.lineTo(x+45, y+size/2); ctx.fill();
+      ctx.fillStyle = AMBER; ctx.beginPath(); ctx.moveTo(x, y-10); ctx.lineTo(x-8, y+30); ctx.lineTo(x, y+40); ctx.lineTo(x+8, y+30); ctx.fill();
+    }
+    else if (key === 'rat') {
+      ctx.beginPath(); ctx.arc(x, y-20, 30, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(x-40, y+size/2); ctx.lineTo(x-30, y-30); ctx.lineTo(x+30, y-30); ctx.lineTo(x+40, y+size/2); ctx.fill();
+      ctx.fillStyle = AMBER;
+      ctx.beginPath(); ctx.arc(x-10, y-15, 3, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+10, y-15, 3, 0, Math.PI*2); ctx.fill();
+    }
+
+    ctx.globalAlpha=1;ctx.font='14px Georgia';ctx.fillStyle='#888';ctx.textAlign='center';
+    const names={sam:'Сэм Роу',claire:'Клэр Вэнс',arthur:'А. Хэллоуэлл',rat:'«Крыса»'};
+    ctx.fillText(names[key]||'???',x,y+size/2-10);
+    ctx.restore();
+  },
+
+  drawEnd(win){
+    ctx.save(); ctx.textAlign='center';
+    
+    if(!this.endAnimTimer) this.endAnimTimer = 0;
+    this.endAnimTimer += 0.02;
+    if (this.endAnimTimer > 2) this.endAnimTimer = 2;
+
+    const scrollY = H - (this.t * 30) % (H + 400);
+
+    if (win) {
+      ctx.font='bold 42px Georgia'; ctx.fillStyle=AMBER;
+      ctx.fillText('ДЕЛО ЗАКРЫТО', W/2, scrollY);
+      
+      ctx.font='20px Georgia'; ctx.fillStyle='#e8e8e8';
+      ctx.fillText('Артур Хэллоуэлл подделывал записи и прятал книги.', W/2, scrollY + 60);
+      ctx.fillText('База данных не лгала. Лгал человек.', W/2, scrollY + 90);
+      
+      ctx.font='italic 18px Georgia'; ctx.fillStyle='#9a9a9a';
+      ctx.fillText('Сэм Роу вернулся в офис. Дождь так и не закончился.', W/2, scrollY + 150);
+      
+      ctx.font='16px "Courier New"'; ctx.fillStyle=AMBER;
+      ctx.fillText('РЕПУТАЦИЯ: ' + GameState.score, W/2, scrollY + 220);
+      ctx.fillText('УЛИК СОБРАНО: ' + GameState.clues.length, W/2, scrollY + 250);
+      
+      ctx.font='14px Georgia'; ctx.fillStyle='#777';
+      ctx.fillText('Дело №SQL. Морроу, 1947.', W/2, scrollY + 320);
+    } else {
+      ctx.font='bold 42px Georgia'; ctx.fillStyle='#b03a3a';
+      ctx.fillText('ДЕЛО ПРОВАЛЕНО', W/2, H/2 - 40);
+      ctx.font='20px Georgia'; ctx.fillStyle='#dcdcdc';
+      ctx.fillText(GameState.failMsg || 'Ты потерял след', W/2, H/2 + 20);
+    }
+
+    this.drawButton(W/2-160, H-120, 320, 60, 'Начать заново', ()=>{
+      GameState.scene='title';
+      GameState.lives=3;
+      GameState.score=0;
+      GameState.taskIndex=0;
+      GameState.clues=[];
+      AntiCheat.active=false;
+      DragState.reset();
+      this.endAnimTimer = 0;
+    });
+    
+    ctx.restore();
+  },
+
+  drawVignette(){
+    const g=ctx.createRadialGradient(W/2,H/2,H*0.3,W/2,H/2,H*0.8);
+    g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,0.6)');
+    ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  },
+
+  drawGrain(){
+    ctx.save();ctx.globalAlpha=0.06;
+    for(let i=0;i<200;i++){
+      const x=rnd(i*1.7+this.t)*W,y=rnd(i*3.3+this.t)*H;
+      ctx.fillStyle=i%3===0?AMBER:'#fff';ctx.fillRect(x,y,1.5,1.5);
+    }
+    ctx.restore();
+  },
+
+  drawCursor(){
+    const hov=canvas._hoverAction;ctx.save();ctx.strokeStyle=AMBER;ctx.lineWidth=2;
+    if(hov){
+      ctx.beginPath();ctx.arc(mouse.x,mouse.y,10,0,Math.PI*2);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(mouse.x+7,mouse.y+7);ctx.lineTo(mouse.x+16,mouse.y+16);ctx.stroke();
+    }else{
+      ctx.beginPath();ctx.arc(mouse.x,mouse.y,4,0,Math.PI*2);ctx.fillStyle=AMBER;ctx.fill();
+    }
+    ctx.restore();
+  }
+};
+
+const InputHandler={
+  inRect(m,r){return m.x>=r.x&&m.x<=r.x+r.w&&m.y>=r.y&&m.y<=r.y+r.h;},
+  init(){
+    canvas.addEventListener('mousemove',e=>{mouse=mousePos(e);});
+    canvas.addEventListener('mousedown',e=>{
+      mouse=mousePos(e);
+      if(GameState.scene==='story'){NarrativeEngine.advance();return;}
+      if(GameState.scene==='title'||GameState.scene==='gameover'||GameState.scene==='win'){
+        if(canvas._hoverAction){const a=canvas._hoverAction;canvas._hoverAction=null;a();}return;
+      }
+      if(GameState.scene==='game'){
+        if(canvas._hoverAction){const a=canvas._hoverAction;canvas._hoverAction=null;a();return;}
+        const task=TaskEngine.current;
+        if(task&&task.type==='assemble'){
+          for(const c of DragState.cards){
+            if(c.placed)continue;
+            if(this.inRect(mouse,{x:c.x,y:c.y,w:c.w,h:c.h})){
+              DragState.drag={id:c.id,offsetX:mouse.x-c.x,offsetY:mouse.y-c.y};return;
+            }
+          }
+        }
+      }
+    });
+    canvas.addEventListener('mouseup',e=>{
+      mouse=mousePos(e);
+      if(GameState.scene==='game'&&DragState.drag){
+        const d=DragState.drag;DragState.drag=null;
+        const c=DragState.cards.find(c=>c.id===d.id);if(!c)return;
+        let target=null;
+        for(const s of DragState.slotRects){
+          if(this.inRect(mouse,s)){target=s;break;}
+        }
+        if(target){
+          if(target.card){target.card.placed=false;target.card.anim=0;}
+          c.placed=true;c.x=target.x;c.y=target.y;target.card=c;
+        }
+      }
+    });
+    canvas.addEventListener('dblclick',e=>{
+      mouse=mousePos(e);if(GameState.scene!=='game')return;
+      for(const s of DragState.slotRects){
+        if(this.inRect(mouse,s)&&s.card){
+          s.card.placed=false;s.card.x=s.card.origX;s.card.y=s.card.origY;s.card.anim=0;
+          s.card=null;return;
+        }
+      }
+    });
+  }
+};
+
+function loop(){
+  canvas._hoverAction=null;
+  if(GameState.scene==='game' && !GameState.feedback && AntiCheat.active){
+    const now = performance.now();
+    if(!GameState.lastTime) GameState.lastTime=now;
+    const dt = (now - GameState.lastTime)/1000;
+    GameState.lastTime = now;
+    GameState.timeLeft -= dt;
+    if(GameState.timeLeft <= 0){
+      GameState.timeLeft = 45;
+      GameState.lastTime = performance.now();
+      TaskEngine.wrong({clue:'Время вышло'});
+    }
+  }
+  Renderer.draw();
+  requestAnimationFrame(loop);
+}
+
+AntiCheat.init();InputHandler.init();DragState.setup(TASKS[0]);loop();
+</script>
+</body>
+</html>
